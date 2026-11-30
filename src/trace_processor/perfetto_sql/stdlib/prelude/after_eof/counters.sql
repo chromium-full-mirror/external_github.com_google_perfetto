@@ -142,9 +142,16 @@ CREATE PERFETTO TABLE gpu_counter_track(
   ugpu LONG,
   -- The raw GPU number.
   gpu_id LONG,
-  -- The id that the producer gave to this counter. Samples refer to a counter
-  -- through this id. NULL for GPU counter tracks that do not come from a
-  -- GpuCounterSpec (`gpu_frequency`, `gpu_memory`, and `process_gpu_memory`).
+  -- The id that the producer gave to this counter. Samples and derived
+  -- counter definitions refer to a counter through this id. Validated
+  -- derivations are stored in `source_arg_set_id` as `derivation.kind`
+  -- ('expression', 'opaque', or 'opaque_factor'), sorted and deduplicated
+  -- `derivation.source_counter_ids`, and display-only `derivation.expression`
+  -- (omitted for 'opaque'; not a stable parseable format). Joins on
+  -- `derivation.source_counter_ids` must also match `ugpu` (and the
+  -- `gpu_domain` dimension arg when present). NULL for GPU counter tracks that
+  -- do not come from a GpuCounterSpec (`gpu_frequency`, `gpu_memory`, and
+  -- `process_gpu_memory`).
   counter_id LONG,
   -- A short description of this counter, for places where the full
   -- description does not fit. NULL if the producer did not set it.

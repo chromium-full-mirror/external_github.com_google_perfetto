@@ -172,6 +172,14 @@ namespace perfetto::trace_processor::stats {
        "thread kernel objects are imported. Indexed by object type."),         \
   F(generic_task_state_invalid_order,     kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
        "Invalid order of generic task state events. Should never happen."),    \
+  F(gpu_counters_derivation_missing_source, kSingle, kInfo,    kAnalysis, Scope::kMachineAndTrace,      \
+      "A valid GpuCounterSpec.Derivation referenced at least one counter_id "  \
+      "absent from its GpuCounterDescriptor. The derivation metadata is "      \
+      "kept; disabled source counters may be omitted from a trace."),          \
+  F(gpu_counters_invalid_derivation,      kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
+      "A GpuCounterSpec.Derivation failed structural or reference validation " \
+      "and its derivation.* args were omitted. The counter track and any "     \
+      "directly emitted samples are kept."),                                   \
   F(gpu_counters_invalid_spec,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(gpu_counters_missing_spec,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(gpu_counters_missing_timestamp,       kSingle,  kError,    kTrace, Scope::kMachineAndTrace,           \

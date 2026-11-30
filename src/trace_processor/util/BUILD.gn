@@ -494,6 +494,21 @@ source_set("flatbuffer_reader") {
   ]
 }
 
+source_set("gpu_counter_derivation") {
+  sources = [
+    "gpu_counter_derivation.cc",
+    "gpu_counter_derivation.h",
+  ]
+  deps = [
+    "../../../gn:default_deps",
+    "../../../include/perfetto/base",
+    "../../../include/perfetto/ext/base",
+    "../../../include/perfetto/protozero",
+    "../../../protos/perfetto/common:zero",
+    "../../protozero",
+  ]
+}
+
 source_set("unittests") {
   sources = [
     "bump_allocator_unittest.cc",
@@ -501,6 +516,7 @@ source_set("unittests") {
     "descriptors_unittest.cc",
     "flatbuffer_reader_unittest.cc",
     "glob_unittest.cc",
+    "gpu_counter_derivation_unittest.cc",
     "graph_unittest.cc",
     "json_parser_unittest.cc",
     "json_serializer_unittest.cc",
@@ -529,6 +545,7 @@ source_set("unittests") {
     ":flatbuffer_reader",
     ":flatbuffer_writer",
     ":glob",
+    ":gpu_counter_derivation",
     ":graph",
     ":json_parser",
     ":json_serializer",
@@ -547,6 +564,7 @@ source_set("unittests") {
     "..:gen_cc_test_messages_descriptor",
     "../../../gn:default_deps",
     "../../../gn:gtest_and_gmock",
+    "../../../protos/perfetto/common:cpp",
     "../../../protos/perfetto/common:zero",
     "../../../protos/perfetto/trace:non_minimal_zero",
     "../../../protos/perfetto/trace/interned_data:zero",

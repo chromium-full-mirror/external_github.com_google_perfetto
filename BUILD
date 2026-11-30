@@ -609,6 +609,7 @@ perfetto_cc_library(
         ":src_trace_processor_util_flatbuffer_reader",
         ":src_trace_processor_util_flatbuffer_writer",
         ":src_trace_processor_util_glob",
+        ":src_trace_processor_util_gpu_counter_derivation",
         ":src_trace_processor_util_graph",
         ":src_trace_processor_util_interned_message_view",
         ":src_trace_processor_util_json_args",
@@ -952,6 +953,7 @@ perfetto_cc_library(
         ":src_trace_processor_util_flatbuffer_reader",
         ":src_trace_processor_util_flatbuffer_writer",
         ":src_trace_processor_util_glob",
+        ":src_trace_processor_util_gpu_counter_derivation",
         ":src_trace_processor_util_graph",
         ":src_trace_processor_util_interned_message_view",
         ":src_trace_processor_util_json_args",
@@ -6565,6 +6567,15 @@ perfetto_filegroup(
     srcs = [
         "src/trace_processor/util/glob.cc",
         "src/trace_processor/util/glob.h",
+    ],
+)
+
+# GN target: //src/trace_processor/util:gpu_counter_derivation
+perfetto_filegroup(
+    name = "src_trace_processor_util_gpu_counter_derivation",
+    srcs = [
+        "src/trace_processor/util/gpu_counter_derivation.cc",
+        "src/trace_processor/util/gpu_counter_derivation.h",
     ],
 )
 
@@ -14293,6 +14304,7 @@ perfetto_cc_library(
         ":src_trace_processor_util_flatbuffer_reader",
         ":src_trace_processor_util_flatbuffer_writer",
         ":src_trace_processor_util_glob",
+        ":src_trace_processor_util_gpu_counter_derivation",
         ":src_trace_processor_util_graph",
         ":src_trace_processor_util_interned_message_view",
         ":src_trace_processor_util_json_args",

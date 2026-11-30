@@ -27,6 +27,21 @@ packet {
         short_description: "ALU util"
         numerator_units: PERCENT
         value_type: VALUE_TYPE_PERCENT
+        derivation {
+          expression {
+            call {
+              operation: OPERATION_MULTIPLY
+              arguments { constant: 100.0 }
+              arguments {
+                call {
+                  operation: OPERATION_DIVIDE
+                  arguments { counter_id: 2 }
+                  arguments { counter_id: 5 }
+                }
+              }
+            }
+          }
+        }
         standard_counter: STANDARD_COUNTER_SHADER_ALU_UTILIZATION
       }
       specs {
@@ -37,6 +52,9 @@ packet {
         numerator_units: BYTE
         denominator_units: SECOND
         value_type: VALUE_TYPE_PER_TIME_RATE
+        derivation {
+          opaque {}
+        }
         standard_counter: STANDARD_COUNTER_MEMORY_READ_BANDWIDTH
       }
       specs {
@@ -61,6 +79,15 @@ packet {
         numerator_units: CYCLE
         denominator_units: FRAGMENT
         value_type: VALUE_TYPE_RATIO
+        derivation {
+          opaque_factor {
+            call {
+              operation: OPERATION_DIVIDE
+              arguments { constant: 1.0 }
+              arguments { counter_id: 5 }
+            }
+          }
+        }
       }
       specs {
         counter_id: 8

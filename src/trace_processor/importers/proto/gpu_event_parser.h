@@ -45,6 +45,7 @@ class GpuRenderStageEvent_Decoder;
 
 namespace trace_processor {
 
+struct GpuCounterDerivation;
 class TraceProcessorContext;
 
 // Class for parsing graphics related events.
@@ -66,7 +67,8 @@ class GpuEventParser {
   TrackId InternGpuCounterTrack(
       int32_t gpu_id,
       const protos::pbzero::GpuCounterDescriptor::GpuCounterSpec::Decoder& spec,
-      std::optional<uint32_t> gpu_domain_id = std::nullopt);
+      std::optional<uint32_t> gpu_domain_id = std::nullopt,
+      const GpuCounterDerivation* derivation = nullptr);
   GroupMetadataMap BuildGroupMetadata(
       const protos::pbzero::GpuCounterDescriptor::Decoder& desc);
   void InsertCounterGroups(
@@ -116,6 +118,10 @@ class GpuEventParser {
   StringId FormatCounterUnit(
       const protos::pbzero::GpuCounterDescriptor::GpuCounterSpec::Decoder&
           spec);
+  // Adds derivation.kind, sorted derivation.source_counter_ids, and (for
+  // non-opaque derivations) display-only derivation.expression to `inserter`.
+  void AddCounterDerivationArgs(const GpuCounterDerivation& derivation,
+                                ArgsInserter* inserter);
   // Pushes a counter sample for a GPU counter, handling both the
   // backwards-looking and forwards-looking conventions (see
   // GpuCounterSpec.ValueDirection).
@@ -153,6 +159,9 @@ class GpuEventParser {
   const StringId short_description_id_;
   const StringId value_type_id_;
   const StringId standard_counter_id_;
+  const StringId derivation_kind_id_;
+  const StringId derivation_expression_id_;
+  const StringId derivation_source_counter_ids_id_;
 
   // For GpuRenderStageEvent
   struct HwQueueInfo {

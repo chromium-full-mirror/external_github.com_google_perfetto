@@ -3305,6 +3305,7 @@ cc_test {
         ":perfetto_src_trace_processor_util_flatbuffer_reader",
         ":perfetto_src_trace_processor_util_flatbuffer_writer",
         ":perfetto_src_trace_processor_util_glob",
+        ":perfetto_src_trace_processor_util_gpu_counter_derivation",
         ":perfetto_src_trace_processor_util_graph",
         ":perfetto_src_trace_processor_util_interned_message_view",
         ":perfetto_src_trace_processor_util_json_args",
@@ -22270,6 +22271,7 @@ cc_library_static {
         ":perfetto_src_trace_processor_util_flatbuffer_reader",
         ":perfetto_src_trace_processor_util_flatbuffer_writer",
         ":perfetto_src_trace_processor_util_glob",
+        ":perfetto_src_trace_processor_util_gpu_counter_derivation",
         ":perfetto_src_trace_processor_util_graph",
         ":perfetto_src_trace_processor_util_interned_message_view",
         ":perfetto_src_trace_processor_util_json_args",
@@ -22743,6 +22745,14 @@ filegroup {
     ],
 }
 
+// GN: //src/trace_processor/util:gpu_counter_derivation
+filegroup {
+    name: "perfetto_src_trace_processor_util_gpu_counter_derivation",
+    srcs: [
+        "src/trace_processor/util/gpu_counter_derivation.cc",
+    ],
+}
+
 // GN: //src/trace_processor/util:graph
 filegroup {
     name: "perfetto_src_trace_processor_util_graph",
@@ -22959,6 +22969,7 @@ filegroup {
         "src/trace_processor/util/descriptors_unittest.cc",
         "src/trace_processor/util/flatbuffer_reader_unittest.cc",
         "src/trace_processor/util/glob_unittest.cc",
+        "src/trace_processor/util/gpu_counter_derivation_unittest.cc",
         "src/trace_processor/util/graph_unittest.cc",
         "src/trace_processor/util/gzip_decompressor_unittest.cc",
         "src/trace_processor/util/json_parser_unittest.cc",
@@ -25424,6 +25435,7 @@ cc_test {
         ":perfetto_src_trace_processor_util_flatbuffer_reader",
         ":perfetto_src_trace_processor_util_flatbuffer_writer",
         ":perfetto_src_trace_processor_util_glob",
+        ":perfetto_src_trace_processor_util_gpu_counter_derivation",
         ":perfetto_src_trace_processor_util_graph",
         ":perfetto_src_trace_processor_util_interned_message_view",
         ":perfetto_src_trace_processor_util_json_args",
@@ -26567,6 +26579,7 @@ cc_library_static {
         ":perfetto_src_trace_processor_util_flatbuffer_reader",
         ":perfetto_src_trace_processor_util_flatbuffer_writer",
         ":perfetto_src_trace_processor_util_glob",
+        ":perfetto_src_trace_processor_util_gpu_counter_derivation",
         ":perfetto_src_trace_processor_util_graph",
         ":perfetto_src_trace_processor_util_interned_message_view",
         ":perfetto_src_trace_processor_util_json_args",

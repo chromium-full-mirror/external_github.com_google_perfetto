@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import struct
+
 from python.generators.diff_tests.testing import Path, DataPath, Metric
 from python.generators.diff_tests.testing import Csv, TextProto, Zip
 from python.generators.diff_tests.testing import DiffTestBlueprint, TraceInjector
@@ -30,6 +32,10 @@ def _encode_varint(value: int) -> bytes:
 
 def _varint_field(field_number: int, value: int) -> bytes:
   return _encode_varint(field_number << 3) + _encode_varint(value)
+
+
+def _fixed64_double_field(field_number: int, value: float) -> bytes:
+  return _encode_varint((field_number << 3) | 1) + struct.pack('<d', value)
 
 
 def _bytes_field(field_number: int, payload: bytes) -> bytes:
@@ -1416,6 +1422,495 @@ class GraphicsGpuTrace(TestSuite):
           8,"GPU Temperature","C","GPU temp","VALUE_TYPE_INSTANTANEOUS","[NULL]"
         '''))
 
+  # Validated derivations expose derivation.kind, sorted and deduplicated
+  # derivation.source_counter_ids, and display-only derivation.expression
+  # (omitted for opaque). Forward references within a descriptor resolve.
+  def test_gpu_counter_derivation_args(self):
+    return DiffTestBlueprint(
+        trace=Path('gpu_counter_spec_metadata.textproto'),
+        query='''
+          SELECT
+            derived.counter_id,
+            derived.name,
+            extract_arg(derived.source_arg_set_id, 'derivation.kind') AS kind,
+            extract_arg(derived.source_arg_set_id, 'derivation.expression')
+              AS expression,
+            source_arg.key AS source_key,
+            source_arg.int_value AS source_counter_id,
+            source.name AS source_name
+          FROM gpu_counter_track AS derived
+          LEFT JOIN args AS source_arg
+            ON source_arg.arg_set_id = derived.source_arg_set_id
+            AND source_arg.flat_key = 'derivation.source_counter_ids'
+          LEFT JOIN gpu_counter_track AS source
+            ON source.ugpu = derived.ugpu
+            AND source.counter_id = source_arg.int_value
+          ORDER BY derived.counter_id, source_arg.key;
+        ''',
+        out=Csv('''
+          "counter_id","name","kind","expression","source_key","source_counter_id","source_name"
+          1,"GPU Active Cycles","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+          2,"ALU Active Cycles","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+          3,"ALU Utilization","expression","100 * ($2 / $5)","derivation.source_counter_ids[0]",2,"ALU Active Cycles"
+          3,"ALU Utilization","expression","100 * ($2 / $5)","derivation.source_counter_ids[1]",5,"Shader Core Active Cycles"
+          4,"Memory Read Bandwidth","opaque","[NULL]","[NULL]","[NULL]","[NULL]"
+          5,"Shader Core Active Cycles","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+          6,"Unspecified Counter Enums","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+          7,"Cycles per Fragment","opaque_factor","opaque * (1 / $5)","derivation.source_counter_ids[0]",5,"Shader Core Active Cycles"
+          8,"GPU Temperature","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        '''))
+
+  # Reference validation: opaque with sources, BUILTIN_INTERVAL_SECONDS,
+  # expression -> opaque (valid), absent source (kept + kInfo stat), and
+  # rejected derivations (self-ref, expression -> expression,
+  # expression -> opaque_factor, expression -> invalid, opaque 2-cycle,
+  # opaque -> expression -> opaque cycle). Rejected tracks keep their samples
+  # and omit all derivation.* args.
+  def test_gpu_counter_derivation_validation(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            gpu_counter_event {
+              counter_descriptor {
+                specs { counter_id: 1 name: "raw" }
+                specs {
+                  counter_id: 2
+                  name: "opaque_with_sources"
+                  derivation {
+                    opaque { source_counter_ids: 1 }
+                  }
+                }
+                specs {
+                  counter_id: 3
+                  name: "expr_over_opaque_and_dt"
+                  derivation {
+                    expression {
+                      call {
+                        operation: OPERATION_DIVIDE
+                        arguments { counter_id: 2 }
+                        arguments { builtin: BUILTIN_INTERVAL_SECONDS }
+                      }
+                    }
+                  }
+                }
+                specs {
+                  counter_id: 4
+                  name: "opaque_factor_valid"
+                  derivation {
+                    opaque_factor {
+                      call {
+                        operation: OPERATION_DIVIDE
+                        arguments { constant: 100.0 }
+                        arguments { counter_id: 1 }
+                      }
+                    }
+                  }
+                }
+                specs {
+                  counter_id: 5
+                  name: "missing_source"
+                  derivation {
+                    expression {
+                      call {
+                        operation: OPERATION_ADD
+                        arguments { counter_id: 99 }
+                        arguments { counter_id: 1 }
+                      }
+                    }
+                  }
+                }
+                specs {
+                  counter_id: 6
+                  name: "self_ref"
+                  value_direction: VALUE_DIRECTION_FORWARDS_LOOKING
+                  derivation {
+                    expression { counter_id: 6 }
+                  }
+                }
+                specs {
+                  counter_id: 7
+                  name: "expr_to_expr"
+                  derivation {
+                    expression { counter_id: 3 }
+                  }
+                }
+                specs {
+                  counter_id: 8
+                  name: "expr_to_opaque_factor"
+                  derivation {
+                    expression { counter_id: 4 }
+                  }
+                }
+                specs {
+                  counter_id: 9
+                  name: "expr_to_invalid"
+                  derivation {
+                    expression { counter_id: 10 }
+                  }
+                }
+                specs {
+                  counter_id: 10
+                  name: "invalid_empty"
+                  derivation {}
+                }
+                specs {
+                  counter_id: 11
+                  name: "opaque_cycle_a"
+                  derivation { opaque { source_counter_ids: 12 } }
+                }
+                specs {
+                  counter_id: 12
+                  name: "opaque_cycle_b"
+                  derivation { opaque { source_counter_ids: 11 } }
+                }
+                specs {
+                  counter_id: 13
+                  name: "mixed_cycle_opaque"
+                  derivation { opaque { source_counter_ids: 14 } }
+                }
+                specs {
+                  counter_id: 14
+                  name: "mixed_cycle_expr"
+                  derivation { expression { counter_id: 13 } }
+                }
+              }
+              counters { counter_id: 6 int_value: 42 }
+            }
+          }
+        '''),
+        query='''
+          SELECT
+            t.counter_id,
+            t.name,
+            extract_arg(t.source_arg_set_id, 'derivation.kind') AS kind,
+            extract_arg(t.source_arg_set_id, 'derivation.expression')
+              AS expression,
+            (
+              SELECT COUNT(*)
+              FROM args
+              WHERE args.arg_set_id = t.source_arg_set_id
+                AND args.flat_key GLOB 'derivation.*'
+            ) AS derivation_arg_count,
+            (
+              SELECT COUNT(*) FROM counter WHERE counter.track_id = t.id
+            ) AS sample_count
+          FROM gpu_counter_track AS t
+          ORDER BY t.counter_id;
+        ''',
+        out=Csv('''
+          "counter_id","name","kind","expression","derivation_arg_count","sample_count"
+          1,"raw","[NULL]","[NULL]",0,0
+          2,"opaque_with_sources","opaque","[NULL]",2,0
+          3,"expr_over_opaque_and_dt","expression","$2 / interval_seconds",3,0
+          4,"opaque_factor_valid","opaque_factor","opaque * (100 / $1)",3,0
+          5,"missing_source","expression","$99 + $1",4,0
+          6,"self_ref","[NULL]","[NULL]",0,1
+          7,"expr_to_expr","[NULL]","[NULL]",0,0
+          8,"expr_to_opaque_factor","[NULL]","[NULL]",0,0
+          9,"expr_to_invalid","[NULL]","[NULL]",0,0
+          10,"invalid_empty","[NULL]","[NULL]",0,0
+          11,"opaque_cycle_a","[NULL]","[NULL]",0,0
+          12,"opaque_cycle_b","[NULL]","[NULL]",0,0
+          13,"mixed_cycle_opaque","[NULL]","[NULL]",0,0
+          14,"mixed_cycle_expr","[NULL]","[NULL]",0,0
+        '''))
+
+  # Rejected derivations increment gpu_counters_invalid_derivation once each
+  # (with a matching _trace_import_logs row and counter_id/counter_name args),
+  # and kept derivations with absent sources increment
+  # gpu_counters_derivation_missing_source once.
+  def test_gpu_counter_derivation_stats_and_logs(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            gpu_counter_event {
+              counter_descriptor {
+                specs {
+                  counter_id: 1
+                  name: "missing_two_sources"
+                  derivation {
+                    expression {
+                      call {
+                        operation: OPERATION_ADD
+                        arguments { counter_id: 10 }
+                        arguments { counter_id: 20 }
+                      }
+                    }
+                  }
+                }
+                specs {
+                  counter_id: 2
+                  name: "bad_self_and_missing"
+                  derivation {
+                    expression {
+                      call {
+                        operation: OPERATION_ADD
+                        arguments { counter_id: 2 }
+                        arguments { counter_id: 30 }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        '''),
+        query='''
+          SELECT
+            'stat' AS row_type,
+            name,
+            severity,
+            value AS num,
+            NULL AS counter_name
+          FROM stats
+          WHERE name IN (
+            'gpu_counters_invalid_derivation',
+            'gpu_counters_derivation_missing_source'
+          )
+          UNION ALL
+          SELECT
+            'log' AS row_type,
+            name,
+            severity,
+            extract_arg(arg_set_id, 'counter_id') AS num,
+            extract_arg(arg_set_id, 'counter_name') AS counter_name
+          FROM _trace_import_logs
+          WHERE name = 'gpu_counters_invalid_derivation'
+          ORDER BY row_type, name, num;
+        ''',
+        out=Csv('''
+          "row_type","name","severity","num","counter_name"
+          "log","gpu_counters_invalid_derivation","error",2,"bad_self_and_missing"
+          "stat","gpu_counters_derivation_missing_source","info",1,"[NULL]"
+          "stat","gpu_counters_invalid_derivation","error",1,"[NULL]"
+        '''))
+
+  # InternedGpuCounterDescriptor scopes derivations per descriptor (including
+  # gpu_domain_id), keeps the first spec on duplicate counter_id, and preserves
+  # the first track's args on incremental state reset.
+  def test_gpu_counter_derivation_interned_scoping(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 1
+            timestamp: 10
+            interned_data {
+              gpu_counter_descriptors {
+                iid: 1
+                gpu_id: 0
+                gpu_domain_id: 7
+                counter_descriptor {
+                  specs { counter_id: 1 name: "base" }
+                  specs {
+                    counter_id: 2
+                    name: "derived"
+                    derivation { expression { counter_id: 1 } }
+                  }
+                  specs {
+                    counter_id: 2
+                    name: "derived"
+                    derivation {}
+                  }
+                }
+              }
+              gpu_counter_descriptors {
+                iid: 2
+                gpu_id: 0
+                gpu_domain_id: 8
+                counter_descriptor {
+                  specs {
+                    counter_id: 2
+                    name: "derived"
+                    derivation { expression { counter_id: 1 } }
+                  }
+                }
+              }
+            }
+            gpu_counter_event { counter_descriptor_iid: 1 }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 20
+            gpu_counter_event { counter_descriptor_iid: 2 }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 1
+            timestamp: 30
+            interned_data {
+              gpu_counter_descriptors {
+                iid: 1
+                gpu_id: 0
+                gpu_domain_id: 7
+                counter_descriptor {
+                  specs { counter_id: 1 name: "base" }
+                  specs {
+                    counter_id: 2
+                    name: "derived"
+                    derivation { opaque {} }
+                  }
+                }
+              }
+            }
+            gpu_counter_event { counter_descriptor_iid: 1 }
+          }
+        '''),
+        query='''
+          SELECT
+            extract_arg(ct.dimension_arg_set_id, 'gpu_domain') AS gpu_domain,
+            g.counter_id,
+            extract_arg(g.source_arg_set_id, 'derivation.kind') AS kind,
+            extract_arg(g.source_arg_set_id, 'derivation.expression')
+              AS expression,
+            (
+              SELECT value FROM stats
+              WHERE name = 'gpu_counters_derivation_missing_source'
+            ) AS missing_stat,
+            (
+              SELECT value FROM stats
+              WHERE name = 'gpu_counters_invalid_derivation'
+            ) AS invalid_stat
+          FROM gpu_counter_track AS g
+          JOIN counter_track AS ct ON ct.id = g.id
+          ORDER BY gpu_domain, g.counter_id;
+        ''',
+        out=Csv('''
+          "gpu_domain","counter_id","kind","expression","missing_stat","invalid_stat"
+          7,1,"[NULL]","[NULL]",1,0
+          7,2,"expression","$1",1,0
+          8,2,"expression","$1",1,0
+        '''))
+
+  # Legacy inline descriptors scope strictly to a single packet (no cross-GPU
+  # or cross-packet resolution).
+  def test_gpu_counter_derivation_legacy_packet_scoping(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 10
+            gpu_counter_event {
+              gpu_id: 0
+              counter_descriptor {
+                specs { counter_id: 1 name: "gpu0_raw" }
+              }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 20
+            gpu_counter_event {
+              gpu_id: 1
+              counter_descriptor {
+                specs {
+                  counter_id: 2
+                  name: "gpu1_derived"
+                  derivation { expression { counter_id: 1 } }
+                }
+              }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 30
+            gpu_counter_event {
+              gpu_id: 0
+              counter_descriptor {
+                specs {
+                  counter_id: 3
+                  name: "gpu0_split_derived"
+                  derivation { expression { counter_id: 1 } }
+                }
+              }
+            }
+          }
+        '''),
+        query='''
+          SELECT
+            gpu_id,
+            counter_id,
+            extract_arg(source_arg_set_id, 'derivation.kind') AS kind,
+            (
+              SELECT value FROM stats
+              WHERE name = 'gpu_counters_derivation_missing_source'
+            ) AS missing_stat
+          FROM gpu_counter_track
+          ORDER BY counter_id;
+        ''',
+        out=Csv('''
+          "gpu_id","counter_id","kind","missing_stat"
+          0,1,"[NULL]",2
+          1,2,"expression",2
+          0,3,"expression",2
+        '''))
+
+  # Malformed wire derivations (NaN/Inf constants, multi-arm oneof, duplicate
+  # derivation tag 15) are rejected, while an unknown field on Derivation (4)
+  # is ignored for forward compatibility.
+  def test_gpu_counter_derivation_malformed_wire(self):
+    raw_spec = _varint_field(1, 1) + _bytes_field(2, b'raw')
+    nan_derivation = _bytes_field(1, _fixed64_double_field(2, float('nan')))
+    nan_spec = (
+        _varint_field(1, 2) + _bytes_field(2, b'nan_const') +
+        _bytes_field(15, nan_derivation))
+    inf_derivation = _bytes_field(1, _fixed64_double_field(2, float('inf')))
+    inf_spec = (
+        _varint_field(1, 3) + _bytes_field(2, b'inf_const') +
+        _bytes_field(15, inf_derivation))
+    multi_arm_derivation = (
+        _bytes_field(1, _varint_field(1, 1)) + _bytes_field(2, b''))
+    multi_arm_spec = (
+        _varint_field(1, 4) + _bytes_field(2, b'multi_arm') +
+        _bytes_field(15, multi_arm_derivation))
+    dup_tag_spec = (
+        _varint_field(1, 5) + _bytes_field(2, b'dup_tag_15') +
+        _bytes_field(15, _bytes_field(2, b'')) +
+        _bytes_field(15, _bytes_field(2, b'')))
+    forward_compat_derivation = (
+        _bytes_field(1, _varint_field(1, 1)) + _varint_field(4, 2))
+    forward_compat_spec = (
+        _varint_field(1, 6) + _bytes_field(2, b'forward_compat') +
+        _bytes_field(15, forward_compat_derivation))
+    descriptor = (
+        _bytes_field(1, raw_spec) + _bytes_field(1, nan_spec) +
+        _bytes_field(1, inf_spec) + _bytes_field(1, multi_arm_spec) +
+        _bytes_field(1, dup_tag_spec) + _bytes_field(1, forward_compat_spec))
+    packet = (
+        _varint_field(8, 0) + _varint_field(10, 1) +
+        _bytes_field(52, _bytes_field(1, descriptor)))
+    trace_bytes = _bytes_field(1, packet)
+    return DiffTestBlueprint(
+        trace=Zip({'trace.pftrace': trace_bytes}),
+        query='''
+          SELECT
+            counter_id,
+            name,
+            extract_arg(source_arg_set_id, 'derivation.kind') AS kind,
+            extract_arg(source_arg_set_id, 'derivation.expression')
+              AS expression,
+            (
+              SELECT value FROM stats
+              WHERE name = 'gpu_counters_invalid_derivation'
+            ) AS invalid_stat
+          FROM gpu_counter_track
+          ORDER BY counter_id;
+        ''',
+        out=Csv('''
+          "counter_id","name","kind","expression","invalid_stat"
+          1,"raw","[NULL]","[NULL]",4
+          2,"nan_const","[NULL]","[NULL]",4
+          3,"inf_const","[NULL]","[NULL]",4
+          4,"multi_arm","[NULL]","[NULL]",4
+          5,"dup_tag_15","[NULL]","[NULL]",4
+          6,"forward_compat","expression","$1",4
+        '''))
+
   # A trace whose counter specs set none of the new fields. Only counter_id,
   # which every spec has, is filled.
   def test_gpu_counter_spec_legacy(self):
@@ -1428,16 +1923,26 @@ class GraphicsGpuTrace(TestSuite):
             unit,
             short_description,
             value_type,
-            standard_counter
+            standard_counter,
+            extract_arg(source_arg_set_id, 'derivation.kind')
+              AS derivation_kind,
+            extract_arg(source_arg_set_id, 'derivation.expression')
+              AS derivation_expression,
+            (
+              SELECT COUNT(*)
+              FROM args
+              WHERE args.arg_set_id = source_arg_set_id
+                AND args.flat_key = 'derivation.source_counter_ids'
+            ) AS source_counter_count
           FROM gpu_counter_track
           ORDER BY counter_id;
         ''',
         out=Csv('''
-          "counter_id","name","unit","short_description","value_type","standard_counter"
-          1,"GPU Frequency","/s","[NULL]","[NULL]","[NULL]"
-          2,"Fragments / vertex","Fragment/Vertex","[NULL]","[NULL]","[NULL]"
-          3,"Fragment / Second","Pixel/s","[NULL]","[NULL]","[NULL]"
-          4,"Triangle Acceleration","Triangle/ms:ms","[NULL]","[NULL]","[NULL]"
+          "counter_id","name","unit","short_description","value_type","standard_counter","derivation_kind","derivation_expression","source_counter_count"
+          1,"GPU Frequency","/s","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]",0
+          2,"Fragments / vertex","Fragment/Vertex","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]",0
+          3,"Fragment / Second","Pixel/s","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]",0
+          4,"Triangle Acceleration","Triangle/ms:ms","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]",0
         '''))
 
   # One stage for each StandardStage value, and a last stage whose

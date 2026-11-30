@@ -16,11 +16,17 @@
 
 #include "src/trace_processor/importers/proto/graphics_event_module.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <utility>
+#include <vector>
 
+#include "perfetto/base/logging.h"
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/protozero/field.h"
+#include "perfetto/protozero/proto_decoder.h"
+#include "perfetto/protozero/proto_utils.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/parser_types.h"
@@ -30,6 +36,7 @@
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/trace_processor_context.h"
+#include "src/trace_processor/util/gpu_counter_derivation.h"
 
 #include "protos/perfetto/common/gpu_counter_descriptor.pbzero.h"
 #include "protos/perfetto/trace/gpu/gpu_counter_event.pbzero.h"
@@ -45,6 +52,124 @@ using perfetto::protos::pbzero::GpuCounterEvent;
 using perfetto::protos::pbzero::InternedData;
 using perfetto::protos::pbzero::InternedGpuCounterDescriptor;
 using perfetto::protos::pbzero::TracePacket;
+
+namespace {
+
+struct ValidatedDescriptorDerivations {
+  std::vector<GpuCounterDerivationSpec> specs;
+  std::vector<GpuCounterDerivationStatus> statuses;
+  base::FlatHashMap<uint32_t, size_t> counter_id_to_index;
+};
+
+// Extracts the single `derivation` payload from a serialized GpuCounterSpec.
+// Returns true when field 15 appears exactly once with length-delimited wire
+// type and `spec_bytes` is not truncated; returns false otherwise.
+bool ExtractSingleDerivationField(protozero::ConstBytes spec_bytes,
+                                  protozero::ConstBytes* derivation_bytes) {
+  protozero::ProtoDecoder decoder(spec_bytes);
+  size_t occurrence_count = 0;
+  for (protozero::Field field = decoder.ReadField(); field.valid();
+       field = decoder.ReadField()) {
+    if (field.id() !=
+        GpuCounterDescriptor::GpuCounterSpec::kDerivationFieldNumber) {
+      continue;
+    }
+    if (field.type() !=
+        protozero::proto_utils::ProtoWireType::kLengthDelimited) {
+      return false;
+    }
+    ++occurrence_count;
+    if (occurrence_count > 1) {
+      return false;
+    }
+    *derivation_bytes = field.as_bytes();
+  }
+  return decoder.bytes_left() == 0 && occurrence_count == 1;
+}
+
+// Parses and validates derivations across the first spec per counter_id in
+// `descriptor` before any track is interned, so forward references resolve
+// before TrackTracker records source_arg_set_id.
+ValidatedDescriptorDerivations ValidateDescriptorDerivations(
+    const GpuCounterDescriptor::Decoder& descriptor,
+    const GpuEventParser::CounterTrackMap* existing_counters) {
+  ValidatedDescriptorDerivations result;
+  bool has_any_derivation = false;
+  for (auto spec_it = descriptor.specs(); spec_it; ++spec_it) {
+    protozero::ConstBytes spec_bytes = *spec_it;
+    GpuCounterDescriptor::GpuCounterSpec::Decoder spec(spec_bytes);
+    if (!spec.has_counter_id() || !spec.has_name()) {
+      continue;
+    }
+    uint32_t counter_id = spec.counter_id();
+    if (existing_counters != nullptr &&
+        existing_counters->Find(counter_id) != nullptr) {
+      continue;
+    }
+    if (result.counter_id_to_index.Find(counter_id) != nullptr) {
+      continue;
+    }
+    GpuCounterDerivationSpec entry;
+    entry.counter_id = counter_id;
+    if (spec.has_derivation()) {
+      has_any_derivation = true;
+      entry.has_derivation = true;
+      protozero::ConstBytes derivation_bytes{};
+      if (ExtractSingleDerivationField(spec_bytes, &derivation_bytes)) {
+        entry.derivation = ParseGpuCounterDerivation(derivation_bytes);
+      }
+    }
+    result.counter_id_to_index.Insert(counter_id, result.specs.size());
+    result.specs.push_back(std::move(entry));
+  }
+  if (has_any_derivation) {
+    result.statuses = ValidateGpuCounterDerivations(result.specs);
+  }
+  return result;
+}
+
+const GpuCounterDerivation* ResolveValidatedDerivation(
+    TraceProcessorContext* context,
+    StringId counter_id_key_id,
+    StringId counter_name_key_id,
+    const ValidatedDescriptorDerivations& validated,
+    uint32_t counter_id,
+    protozero::ConstChars counter_name,
+    size_t packet_offset) {
+  if (validated.statuses.empty()) {
+    return nullptr;
+  }
+  const size_t* index = validated.counter_id_to_index.Find(counter_id);
+  if (index == nullptr) {
+    return nullptr;
+  }
+  switch (validated.statuses[*index]) {
+    case GpuCounterDerivationStatus::kNone:
+      return nullptr;
+    case GpuCounterDerivationStatus::kValid:
+      return &(*validated.specs[*index].derivation);
+    case GpuCounterDerivationStatus::kValidMissingSource:
+      context->stats_tracker->IncrementStats(
+          stats::gpu_counters_derivation_missing_source);
+      return &(*validated.specs[*index].derivation);
+    case GpuCounterDerivationStatus::kInvalid:
+      context->import_logs_tracker->RecordTokenizationLog(
+          stats::gpu_counters_invalid_derivation,
+          static_cast<int64_t>(packet_offset),
+          [context, counter_id_key_id, counter_name_key_id, counter_id,
+           counter_name](ArgsInserter& inserter) {
+            inserter.AddArg(counter_id_key_id,
+                            Variadic::UnsignedInteger(counter_id));
+            inserter.AddArg(
+                counter_name_key_id,
+                Variadic::String(context->storage->InternString(counter_name)));
+          });
+      return nullptr;
+  }
+  PERFETTO_FATAL("Unhandled GpuCounterDerivationStatus");
+}
+
+}  // namespace
 
 GraphicsEventModule::GraphicsEventModule(
     ProtoImporterModuleContext* module_context,
@@ -133,6 +258,8 @@ void GraphicsEventModule::TokenizeGpuCounterEvent(
       gpu_domain_id = interned->gpu_domain_id();
     }
     auto group_metadata = parser_.BuildGroupMetadata(desc);
+    auto validated_derivations =
+        ValidateDescriptorDerivations(desc, /*existing_counters=*/nullptr);
 
     base::FlatHashMap<uint32_t, GpuCounterSequenceState::CounterTrackInfo>
         counter_map;
@@ -142,8 +269,17 @@ void GraphicsEventModule::TokenizeGpuCounterEvent(
       if (!spec.has_counter_id() || !spec.has_name()) {
         continue;
       }
-      auto track_id =
-          parser_.InternGpuCounterTrack(gpu_id, spec, gpu_domain_id);
+      const bool is_first_for_counter_id =
+          counter_id_to_track.Find(spec.counter_id()) == nullptr;
+      const GpuCounterDerivation* derivation =
+          is_first_for_counter_id
+              ? ResolveValidatedDerivation(
+                    context_, counter_id_key_id_, counter_name_key_id_,
+                    validated_derivations, spec.counter_id(), spec.name(),
+                    packet_offset)
+              : nullptr;
+      auto track_id = parser_.InternGpuCounterTrack(gpu_id, spec, gpu_domain_id,
+                                                    derivation);
       if (counter_id_to_track.Insert(spec.counter_id(), track_id).second) {
         parser_.InsertCounterGroups(track_id, spec, group_metadata);
       }
@@ -164,6 +300,8 @@ void GraphicsEventModule::TokenizeGpuCounterEvent(
   if (event.has_counter_descriptor()) {
     GpuCounterDescriptor::Decoder descriptor(event.counter_descriptor());
     auto group_metadata = parser_.BuildGroupMetadata(descriptor);
+    auto validated_derivations =
+        ValidateDescriptorDerivations(descriptor, &legacy_gpu_counters_);
     base::FlatHashMap<uint32_t, TrackId> counter_id_to_track;
     for (auto it = descriptor.specs(); it; ++it) {
       GpuCounterDescriptor::GpuCounterSpec::Decoder spec(*it);
@@ -193,7 +331,11 @@ void GraphicsEventModule::TokenizeGpuCounterEvent(
       }
 
       auto gpu_id = event.gpu_id();
-      auto track_id = parser_.InternGpuCounterTrack(gpu_id, spec);
+      const GpuCounterDerivation* derivation = ResolveValidatedDerivation(
+          context_, counter_id_key_id_, counter_name_key_id_,
+          validated_derivations, counter_id, spec.name(), packet_offset);
+      auto track_id = parser_.InternGpuCounterTrack(
+          gpu_id, spec, /*gpu_domain_id=*/std::nullopt, derivation);
       parser_.InsertCounterGroups(track_id, spec, group_metadata);
       bool forwards_looking = spec.value_direction() ==
                               GpuCounterDescriptor::GpuCounterSpec::

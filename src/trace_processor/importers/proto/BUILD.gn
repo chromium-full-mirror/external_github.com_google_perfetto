@@ -257,6 +257,7 @@ source_set("full") {
     "../../types",
     "../../util:build_id",
     "../../util:descriptors",
+    "../../util:gpu_counter_derivation",
     "../../util:profiler_util",
     "../../util:proto_profiler",
     "../../util:sort",

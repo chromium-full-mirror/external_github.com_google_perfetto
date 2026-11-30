@@ -48,6 +48,7 @@
 #include "src/trace_processor/tables/track_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/variadic.h"
+#include "src/trace_processor/util/gpu_counter_derivation.h"
 
 #include "protos/perfetto/common/gpu_counter_descriptor.pbzero.h"
 #include "protos/perfetto/trace/gpu/gpu_counter_event.pbzero.h"
@@ -151,6 +152,11 @@ GpuEventParser::GpuEventParser(TraceProcessorContext* context)
           context->storage->InternString("short_description")),
       value_type_id_(context->storage->InternString("value_type")),
       standard_counter_id_(context->storage->InternString("standard_counter")),
+      derivation_kind_id_(context->storage->InternString("derivation.kind")),
+      derivation_expression_id_(
+          context->storage->InternString("derivation.expression")),
+      derivation_source_counter_ids_id_(
+          context->storage->InternString("derivation.source_counter_ids")),
       category_id_(context->storage->InternString("render_stage_category")),
       stage_name_id_(context->storage->InternString("render_stage_name")),
       kernel_name_id_(context->storage->InternString("kernel_name")),
@@ -339,7 +345,8 @@ StringId GpuEventParser::FormatCounterUnit(
 TrackId GpuEventParser::InternGpuCounterTrack(
     int32_t gpu_id,
     const GpuCounterDescriptor::GpuCounterSpec::Decoder& spec,
-    std::optional<uint32_t> gpu_domain_id) {
+    std::optional<uint32_t> gpu_domain_id,
+    const GpuCounterDerivation* derivation) {
   auto name = spec.name();
   auto name_id = context_->storage->InternString(name);
   auto desc_id = context_->storage->InternString(spec.description());
@@ -373,6 +380,9 @@ TrackId GpuEventParser::InternGpuCounterTrack(
           GpuCounterDescriptor::StandardCounter_Name(
               static_cast<StandardCounter>(spec.standard_counter())));
     }
+    if (derivation != nullptr) {
+      AddCounterDerivationArgs(*derivation, &inserter);
+    }
   };
   if (gpu_domain_id) {
     return context_->track_tracker->InternTrack(
@@ -383,6 +393,41 @@ TrackId GpuEventParser::InternGpuCounterTrack(
   return context_->track_tracker->InternTrack(
       tracks::kGpuCounterBlueprint, tracks::Dimensions(ugpu.value, gpu, name),
       tracks::DynamicName(name_id), args, tracks::DynamicUnit(unit_id));
+}
+
+void GpuEventParser::AddCounterDerivationArgs(
+    const GpuCounterDerivation& derivation,
+    ArgsInserter* inserter) {
+  const char* kind_name = nullptr;
+  switch (derivation.kind) {
+    case GpuCounterDerivation::Kind::kExpression:
+      kind_name = "expression";
+      break;
+    case GpuCounterDerivation::Kind::kOpaque:
+      kind_name = "opaque";
+      break;
+    case GpuCounterDerivation::Kind::kOpaqueFactor:
+      kind_name = "opaque_factor";
+      break;
+  }
+  inserter->AddArg(
+      derivation_kind_id_,
+      Variadic::String(context_->storage->InternString(kind_name)));
+  if (derivation.kind != GpuCounterDerivation::Kind::kOpaque) {
+    std::string formatted = FormatGpuCounterDerivationExpression(derivation);
+    inserter->AddArg(derivation_expression_id_,
+                     Variadic::String(context_->storage->InternString(
+                         base::StringView(formatted))));
+  }
+  for (size_t index = 0; index < derivation.source_counter_ids.size();
+       ++index) {
+    base::StackString<64> array_key("derivation.source_counter_ids[%zu]",
+                                    index);
+    inserter->AddArg(
+        derivation_source_counter_ids_id_,
+        context_->storage->InternString(array_key.string_view()),
+        Variadic::UnsignedInteger(derivation.source_counter_ids[index]));
+  }
 }
 
 GpuEventParser::GroupMetadataMap GpuEventParser::BuildGroupMetadata(
