@@ -118,6 +118,7 @@ also tell tools how to read the counter:
 | `short_description` | One plain-text line for counter pickers and lists |
 | `description` | Full description. Markdown is allowed |
 | `value_type` | How to aggregate samples: an incremental count, a rate per unit time, a percentage, a non-percent ratio, or an instantaneous value |
+| `derivation` | Typed definition (`expression`, `opaque`, or `opaque_factor`) of how the producer computes a counter from other counters and the sample interval |
 | `standard_counter` | Cross-vendor identity of the counter. The counter keeps its own `counter_id` and `name` |
 
 Producers populate these fields on each `GpuCounterSpec` in the trace (embedded
@@ -126,6 +127,25 @@ in the first `GpuCounterEvent` packet in mode 1, or in
 counters, in `DataSourceDescriptor.gpu_counter_descriptor`. Counters that count
 clock cycles use the `MeasureUnit.CYCLE` unit (imported as `'Cycle'` in
 `gpu_counter_track.unit`).
+
+A `derivation` is one of three kinds: `expression` (a typed tree over
+`counter_id`, finite constants, `BUILTIN_INTERVAL_SECONDS`, and arithmetic or
+`min`/`max` calls), `opaque` (an unexposed calculation with optional
+`source_counter_ids`), or `opaque_factor` (a partial derivation
+`value = opaque * opaque_factor` for an unexposed per-interval additive
+quantity). Producers may still emit samples for a derived counter directly, and
+tools can inspect `derivation` in `perfetto --query-raw` output to enable its
+source counters. TraceProcessor validates each `derivation` within its
+descriptor at import time: valid derivations are exposed in
+`gpu_counter_track.source_arg_set_id` as `derivation.kind`, sorted and
+deduplicated `derivation.source_counter_ids`, and display-only
+`derivation.expression` (omitted for `opaque`; not a stable parseable format).
+When a referenced source counter is absent from the descriptor, TraceProcessor
+keeps the derivation and increments `gpu_counters_derivation_missing_source`.
+When a derivation is invalid, TraceProcessor records
+`gpu_counters_invalid_derivation` and omits `derivation.*` args while keeping
+the track and any directly emitted samples. TraceProcessor does not yet
+evaluate derivation expressions over time ranges.
 
 To find a counter on any GPU, filter by `standard_counter` and not by name:
 
