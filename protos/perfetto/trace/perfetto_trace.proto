@@ -153,6 +153,88 @@ message GpuCounterDescriptor {
     // Optional cross-vendor counter identity of this spec. At most one spec
     // per scope uses a given value (see StandardCounter).
     optional StandardCounter standard_counter = 14;
+
+    // Describes how a counter is computed from other counters and the sample
+    // interval. Producers may still emit samples for this counter directly.
+    //
+    // Evaluation uses IEEE 754 binary64 with round-to-nearest-ties-to-even,
+    // gradual underflow, no reassociation, and no fused multiply-add
+    // contraction. Variadic operations fold left to right. Integer samples
+    // convert to binary64 with round-to-nearest-ties-to-even. Dividing a
+    // finite value by +0.0 or -0.0 (including 0.0 / 0.0) yields +0.0. Any
+    // non-finite input sample, intermediate result, or final result (NaN or
+    // infinity) yields no value (NULL). A final -0.0 normalizes to +0.0.
+    //
+    // Every referenced counter_id must exist in the producer's full
+    // GpuCounterDescriptor for the same GPU (and domain, if set) and must not
+    // reference this spec. In a trace, specs for counters that were not
+    // enabled may be omitted; consumers treat those references as missing
+    // sources. For expression and opaque_factor, a referenced spec must not
+    // itself have an expression or opaque_factor derivation. An Expression
+    // tree may have at most 64 Expression nodes and depth at most 16,
+    // counting Expression nodes on the longest root-to-leaf path (a leaf has
+    // depth 1).
+    message Derivation {
+      enum Operation {
+        OPERATION_UNSPECIFIED = 0;
+        // Two or more arguments, folded left to right.
+        OPERATION_ADD = 1;
+        // Exactly two arguments: arguments[0] - arguments[1].
+        OPERATION_SUBTRACT = 2;
+        // Two or more arguments, folded left to right.
+        OPERATION_MULTIPLY = 3;
+        // Exactly two arguments: arguments[0] / arguments[1].
+        OPERATION_DIVIDE = 4;
+        // Two or more arguments.
+        OPERATION_MIN = 5;
+        // Two or more arguments.
+        OPERATION_MAX = 6;
+      }
+
+      enum Builtin {
+        BUILTIN_UNSPECIFIED = 0;
+        // Duration of the evaluated sample or query interval, in seconds.
+        BUILTIN_INTERVAL_SECONDS = 1;
+      }
+
+      message Expression {
+        message Call {
+          optional Operation operation = 1;
+          repeated Expression arguments = 2;
+        }
+
+        // Exactly one field must be set.
+        oneof kind {
+          // A counter_id in the same descriptor scope.
+          uint32 counter_id = 1;
+          // Finite binary64 literal; NaN and infinity are invalid.
+          double constant = 2;
+          Builtin builtin = 3;
+          Call call = 4;
+        }
+      }
+
+      // A calculation that cannot be exposed as an Expression, such as
+      // internal driver state, lookup tables, or smoothing.
+      message Opaque {
+        // Unique exposed input counter_id values in the same descriptor scope,
+        // excluding this spec and forming no cycle. Empty if none are exposed.
+        repeated uint32 source_counter_ids = 1;
+      }
+
+      // Exactly one field must be set.
+      oneof kind {
+        // Full expression for the counter value.
+        Expression expression = 1;
+        Opaque opaque = 2;
+        // Partial derivation: value = opaque * opaque_factor, where opaque is
+        // an unexposed per-interval additive quantity that is zero whenever
+        // opaque_factor evaluates to 0.0. For example, 100 * opaque / c123 is
+        // encoded as OPERATION_DIVIDE(100.0, counter_id 123).
+        Expression opaque_factor = 3;
+      }
+    }
+    optional Derivation derivation = 15;
   }
   repeated GpuCounterSpec specs = 1;
 
