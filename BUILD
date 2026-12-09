@@ -4135,6 +4135,8 @@ perfetto_filegroup(
         "src/trace_processor/perfetto_sql/pipeline/operations/tree_key_paths.h",
         "src/trace_processor/perfetto_sql/pipeline/operations/where.cc",
         "src/trace_processor/perfetto_sql/pipeline/operations/where.h",
+        "src/trace_processor/perfetto_sql/pipeline/operations/window.cc",
+        "src/trace_processor/perfetto_sql/pipeline/operations/window.h",
     ],
 )
 

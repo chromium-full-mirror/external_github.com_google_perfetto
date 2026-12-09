@@ -37,6 +37,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_accumulate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_key_paths.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/window.h"
 
 namespace perfetto::trace_processor::pipeline {
 namespace {
@@ -57,6 +58,7 @@ constexpr const OperationRegistration* kOperations[] = {
     &Limit::kRegistration,
     &Join::kRegistration,
     &IntervalsFromEvents::kRegistration,
+    &Window::kRegistration,
 };
 
 }  // namespace
