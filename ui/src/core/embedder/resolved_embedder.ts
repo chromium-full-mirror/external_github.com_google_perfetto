@@ -23,6 +23,11 @@ import type {
 const DEFAULT_SIDEBAR_LOGO = 'assets/brand.png';
 const DEFAULT_HOME_PAGE_LOGO = 'assets/logo-3d.png';
 const DEFAULT_FAVICON = 'assets/favicon.png';
+const DEFAULT_APP_TITLE = 'Perfetto UI';
+const DEFAULT_DOCUMENTATION_URL = 'https://perfetto.dev/docs';
+const DEFAULT_INTERNAL_BUG_URL = 'https://goto.google.com/perfetto-ui-bug';
+const DEFAULT_EXTERNAL_BUG_URL =
+  'https://github.com/google/perfetto/issues/new';
 
 /** Resolved branding fields with defaults applied and image URLs resolved. */
 export interface ResolvedBranding {
@@ -30,6 +35,7 @@ export interface ResolvedBranding {
   readonly sidebarLogoUrl: string;
   readonly homePageLogoUrl: string;
   readonly faviconUrl: string;
+  readonly appTitle: string;
 }
 
 function resolveBrandingAsset(value: string): string {
@@ -50,7 +56,17 @@ function resolveBrandingAsset(value: string): string {
  * resolved asset URLs from one place instead of duplicating fallback logic.
  */
 export class ResolvedEmbedder {
-  constructor(private readonly raw: Embedder) {}
+  private readonly defaultAppTitle: string;
+
+  constructor(
+    private readonly raw: Embedder,
+    defaultAppTitle?: string,
+  ) {
+    // Capture the initial document.title once so later updates (e.g.
+    // "<trace> - <title>") do not compound when UiMain remounts.
+    const docTitle = typeof document !== 'undefined' ? document.title : '';
+    this.defaultAppTitle = defaultAppTitle || docTitle || DEFAULT_APP_TITLE;
+  }
 
   get analyticsId(): string | undefined {
     return this.raw.analyticsId;
@@ -64,6 +80,21 @@ export class ResolvedEmbedder {
     return this.raw.defaultPlugins;
   }
 
+  get documentationUrl(): string {
+    return this.raw.documentationUrl ?? DEFAULT_DOCUMENTATION_URL;
+  }
+
+  get defaultTheme(): 'light' | 'dark' {
+    return this.raw.defaultTheme ?? 'light';
+  }
+
+  bugReportUrl(isInternalUser: boolean): string {
+    return (
+      this.raw.reportBugUrl ??
+      (isInternalUser ? DEFAULT_INTERNAL_BUG_URL : DEFAULT_EXTERNAL_BUG_URL)
+    );
+  }
+
   get branding(): ResolvedBranding {
     const b = this.raw.branding;
     return {
@@ -75,6 +106,7 @@ export class ResolvedEmbedder {
         b?.homePageLogo ?? DEFAULT_HOME_PAGE_LOGO,
       ),
       faviconUrl: resolveBrandingAsset(b?.favicon ?? DEFAULT_FAVICON),
+      appTitle: b?.appTitle ?? this.defaultAppTitle,
     };
   }
 }
