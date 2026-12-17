@@ -32,7 +32,7 @@ import {Inline, Stack, StackAuto} from '../../widgets/stack';
 import {Tabs} from '../../widgets/tabs';
 import {TextInput} from '../../widgets/text_input';
 import {Tooltip} from '../../widgets/tooltip';
-import {MultiTraceController} from './multi_trace_controller';
+import {MultiTraceController, type OpenMode} from './multi_trace_controller';
 import type {ClockName, TraceFile} from './multi_trace_types';
 import {parseOffsetNs} from './multi_trace_types';
 import type {AlignmentVerdict} from './trace_analyzer';
@@ -42,21 +42,32 @@ const MODAL_KEY = 'multi-trace-modal';
 
 const DOCS_URL = 'https://perfetto.dev/docs/visualization/merging-traces';
 
+const COMPARE_ISSUE_URL = 'https://github.com/google/perfetto/issues/2780';
+
+type ModalTab = OpenMode | 'compare';
+
+const TAB_LABELS: Readonly<Record<OpenMode, string>> = {
+  merge: 'Combine same run',
+  overlay: 'Overlay separate runs',
+};
+
 interface DescriptionAttrs {
   readonly text: string;
-  readonly docsHref: string;
+  readonly docsHref?: string;
 }
 
 const Description: m.Component<DescriptionAttrs> = {
   view({attrs}) {
     return m('.pf-multi-trace-modal__description', [
       attrs.text,
-      ' ',
-      m(
-        Anchor,
-        {href: attrs.docsHref, target: '_blank', icon: Icons.ExternalLink},
-        'Learn more',
-      ),
+      attrs.docsHref !== undefined && [
+        ' ',
+        m(
+          Anchor,
+          {href: attrs.docsHref, target: '_blank', icon: Icons.ExternalLink},
+          'Learn more',
+        ),
+      ],
     ]);
   },
 };
@@ -108,28 +119,44 @@ class MultiTraceModalShell implements m.ClassComponent<MultiTraceModalAttrs> {
   private controller = new MultiTraceController(new WasmTraceAnalyzer(), () =>
     redrawModal(),
   );
+  private activeTab: ModalTab = 'merge';
 
   oncreate({attrs}: m.Vnode<MultiTraceModalAttrs>) {
     this.controller.addFiles(attrs.initialFiles);
+  }
+
+  private selectTab(tab: ModalTab) {
+    this.activeTab = tab;
+    if (tab !== 'compare') {
+      this.controller.setMode(tab);
+    }
   }
 
   view() {
     return m(Tabs, {
       className: 'pf-multi-trace-modal',
       variant: 'underline',
-      activeTabKey: this.controller.mode === 'compare' ? 'comparison' : 'merge',
-      onTabChange: (key) =>
-        this.controller.setMode(key === 'comparison' ? 'compare' : 'merge'),
+      activeTabKey: this.activeTab,
+      onTabChange: (key) => {
+        if (key === 'merge' || key === 'overlay' || key === 'compare') {
+          this.selectTab(key);
+        }
+      },
       tabs: [
         {
           key: 'merge',
-          title: 'At the same time',
+          title: TAB_LABELS.merge,
           content: this.renderMergeMode(),
         },
         {
-          key: 'comparison',
-          title: 'Trace Comparison',
-          content: this.renderComparisonMode(),
+          key: 'overlay',
+          title: TAB_LABELS.overlay,
+          content: this.renderOverlayMode(),
+        },
+        {
+          key: 'compare',
+          title: 'Compare',
+          content: this.renderCompareMode(),
         },
       ],
     });
@@ -139,9 +166,10 @@ class MultiTraceModalShell implements m.ClassComponent<MultiTraceModalAttrs> {
     return m(Stack, [
       m(Description, {
         text:
-          'Use this for traces captured at the same time, such as a ' +
-          'phone and a watch during one scenario, or an app trace next ' +
-          'to a system trace. They open together on one shared timeline.',
+          'Combine traces captured during the same run — such as a phone and ' +
+          'a watch, or an app trace alongside a system trace — onto one ' +
+          'shared timeline. To view unrelated traces separately, open them ' +
+          'in separate browser tabs.',
         docsHref: DOCS_URL,
       }),
       m(MergeConfigurator, {controller: this.controller}),
@@ -150,19 +178,64 @@ class MultiTraceModalShell implements m.ClassComponent<MultiTraceModalAttrs> {
     ]);
   }
 
-  private renderComparisonMode() {
+  private renderOverlayMode() {
     return m(Stack, [
       m(Description, {
         text:
-          'Use this to compare runs of the same workload recorded at ' +
-          'different times, such as before and after a code or toolchain ' +
-          'change. The runs open on one timeline starting together, so ' +
-          'matching tracks can be pinned side by side.',
-        docsHref: `${DOCS_URL}#comparing`,
+          'Overlay independent runs of the same workload (such as before and ' +
+          'after a code or toolchain change) on one timeline, shifted so ' +
+          'they start together with each file on its own machine. For ' +
+          'unrelated traces, open them in separate browser tabs.',
+        docsHref: `${DOCS_URL}#overlaying`,
       }),
-      m(ComparisonConfigurator, {controller: this.controller}),
+      m(OverlayConfigurator, {controller: this.controller}),
       m(StatusPanel, this.renderMergeStatusPanel()),
       m(Footer, this.renderMergeActions()),
+    ]);
+  }
+
+  private renderCompareMode() {
+    return m(Stack, [
+      m(Description, {
+        text:
+          'Dedicated side-by-side comparison and diffing for performance ' +
+          'regressions or improvements.',
+      }),
+      m(StatusPanel, [
+        m(
+          Callout,
+          {
+            intent: Intent.None,
+            icon: Icons.Info,
+          },
+          m(Stack, {spacing: 'small'}, [
+            m('div', [
+              'Dedicated trace comparison is not yet supported. To view runs ' +
+                'aligned from their start on one timeline today, use ' +
+                `"${TAB_LABELS.overlay}". You can +1 `,
+              m(
+                Anchor,
+                {
+                  href: COMPARE_ISSUE_URL,
+                  target: '_blank',
+                },
+                'this GitHub issue',
+              ),
+              ' to prioritize richer comparison features.',
+            ]),
+            this.renderSwitchModeButton('overlay'),
+          ]),
+        ),
+      ]),
+      m(Footer, [
+        m(StackAuto),
+        m(Button, {
+          label: 'Open Traces',
+          intent: Intent.Primary,
+          variant: ButtonVariant.Filled,
+          disabled: true,
+        }),
+      ]),
     ]);
   }
 
@@ -204,9 +277,7 @@ class MultiTraceModalShell implements m.ClassComponent<MultiTraceModalAttrs> {
     if (verdict !== undefined) {
       return this.renderVerdict(verdict);
     }
-    return m(ProcessingCallout, [
-      'Checking if the traces line up on the timeline...',
-    ]);
+    return m(ProcessingCallout, ['Checking clock alignment...']);
   }
 
   private renderVerdict(verdict: AlignmentVerdict) {
@@ -218,19 +289,55 @@ class MultiTraceModalShell implements m.ClassComponent<MultiTraceModalAttrs> {
       );
     }
     if (!verdict.ok) {
-      return m(Callout, {intent: Intent.Warning, icon: Icons.Warning}, [
-        `${verdict.droppedEvents.toLocaleString()} events would be dropped: ` +
-          'they cannot be placed on the shared timeline, either because ' +
-          'their trace shares no clock with it or because an offset moves ' +
-          'them before its start. Adjust the alignment, or check the ' +
-          'manifest.',
-      ]);
+      const canSwitchToOverlay =
+        this.controller.mode === 'merge' &&
+        this.controller.overlayError() === undefined;
+      return m(
+        Callout,
+        {intent: Intent.Warning, icon: Icons.Warning},
+        m(Stack, {spacing: 'small'}, [
+          m(
+            'div',
+            `${verdict.droppedEvents.toLocaleString()} events would be ` +
+              'dropped: they cannot be placed on the shared timeline, either ' +
+              'because their trace shares no clock with it or because an ' +
+              'offset moves them before its start. Adjust the alignment, ' +
+              `check the manifest${canSwitchToOverlay ? `, or switch to "${TAB_LABELS.overlay}" if these are separate runs` : ''}.`,
+          ),
+          canSwitchToOverlay && this.renderSwitchModeButton('overlay'),
+        ]),
+      );
+    }
+    const warning = this.controller.alignmentWarning();
+    if (warning !== undefined) {
+      return m(
+        Callout,
+        {intent: Intent.Warning, icon: Icons.Warning},
+        m(Stack, {spacing: 'small'}, [
+          m('div', warning.message),
+          warning.suggestedMode !== undefined &&
+            this.renderSwitchModeButton(warning.suggestedMode),
+        ]),
+      );
     }
     return m(Callout, {intent: Intent.Success, icon: 'check_circle'}, [
-      this.controller.mode === 'compare'
-        ? 'All traces start together on the shared timeline.'
-        : 'All traces line up on the shared timeline.',
+      this.controller.mode === 'overlay'
+        ? 'Clocks can be aligned; all traces will start together on separate ' +
+          'machines.'
+        : 'Clocks can be aligned on the shared timeline.',
     ]);
+  }
+
+  private renderSwitchModeButton(mode: OpenMode) {
+    return m(
+      Inline,
+      m(Button, {
+        label: `Switch to ${TAB_LABELS[mode]}`,
+        variant: ButtonVariant.Outlined,
+        compact: true,
+        onclick: () => this.selectTab(mode),
+      }),
+    );
   }
 
   private renderMergeActions() {
@@ -641,13 +748,13 @@ class MergeConfigurator implements m.ClassComponent<MergeConfiguratorAttrs> {
 }
 
 // =============================================================================
-// Comparison Configurator
+// Overlay Configurator
 // =============================================================================
 
-class ComparisonConfigurator implements m.ClassComponent<MergeConfiguratorAttrs> {
+class OverlayConfigurator implements m.ClassComponent<MergeConfiguratorAttrs> {
   view({attrs}: m.Vnode<MergeConfiguratorAttrs>) {
     const {controller} = attrs;
-    const baseline = controller.comparisonBaselineUuid();
+    const baseline = controller.overlayBaselineUuid();
     return m(
       Stack,
       {className: 'pf-multi-trace-modal__list-panel', spacing: 'large'},
@@ -662,7 +769,7 @@ class ComparisonConfigurator implements m.ClassComponent<MergeConfiguratorAttrs>
                 value: t.uuid,
                 label: t.file.name,
               })),
-              (uuid) => controller.setComparisonBaseline(uuid),
+              (uuid) => controller.setOverlayBaseline(uuid),
             ),
             m(
               Help,

@@ -103,7 +103,10 @@ async function queryFileSignals(
     singleMachine?: boolean;
     embeddedMachineIds?: number[];
     startTs?: bigint;
+    endTs?: bigint;
     traceTimeClockId?: number;
+    realtimeOffsetNs?: bigint;
+    bootEpochNs?: bigint;
   } = {};
 
   try {
@@ -164,12 +167,46 @@ async function queryFileSignals(
     const it = res.iter({start_ts: LONG, end_ts: LONG, clock_id: LONG_NULL});
     if (it.valid() && it.end_ts > 0n) {
       out.startTs = it.start_ts;
+      out.endTs = it.end_ts;
       if (it.clock_id !== null) {
         out.traceTimeClockId = Number(it.clock_id);
       }
     }
   } catch {
     // trace_bounds unavailable on this build.
+  }
+
+  try {
+    const res = await engine.query(`
+      SELECT
+        (SELECT r.clock_value - r.ts
+           FROM clock_snapshot r
+           WHERE r.clock_id = 1
+           ORDER BY r.snapshot_id
+           LIMIT 1) AS realtimeOffsetNs,
+        (SELECT r.clock_value - b.clock_value
+           FROM clock_snapshot r
+           JOIN clock_snapshot b
+             ON r.snapshot_id = b.snapshot_id
+            AND r.machine_id = b.machine_id
+           WHERE r.clock_id = 1 AND b.clock_id = 6
+           ORDER BY r.snapshot_id
+           LIMIT 1) AS bootEpochNs
+    `);
+    const it = res.iter({
+      realtimeOffsetNs: LONG_NULL,
+      bootEpochNs: LONG_NULL,
+    });
+    if (it.valid()) {
+      if (it.realtimeOffsetNs !== null) {
+        out.realtimeOffsetNs = it.realtimeOffsetNs;
+      }
+      if (it.bootEpochNs !== null) {
+        out.bootEpochNs = it.bootEpochNs;
+      }
+    }
+  } catch {
+    // clock_snapshot offset columns unavailable in tokenize-only on this build.
   }
 
   return out;

@@ -83,7 +83,7 @@ export function clockNamesForIds(
 // `auto` lets the importer line the file up from its own clocks; `manual`
 // shifts it by a fixed offset relative to a reference clock in another file;
 // `start` is `manual` with the offset that lines its start up with the
-// baseline's, for comparing traces recorded at different times.
+// baseline's, for overlaying traces recorded at different times.
 export type AlignMode = 'auto' | 'manual' | 'start';
 
 // A single embedded machine id of a multi-machine proto, paired with the name
@@ -141,6 +141,14 @@ export interface FileAnalysis {
   embeddedMachineIds?: ReadonlyArray<number>;
   // Timestamp of the earliest event, on the file's timeline clock.
   startTs?: bigint;
-  // The clock the file's timeline (and so startTs) is in.
+  // Timestamp of the latest event, on the file's timeline clock.
+  endTs?: bigint;
+  // The clock the file's timeline (and so startTs/endTs) is in.
   traceTimeClockId?: number;
+  // Offset (REALTIME - trace_time) in ns from the first REALTIME snapshot, so
+  // trace bounds can be projected onto wall-clock time across clocks/machines.
+  realtimeOffsetNs?: bigint;
+  // Wall-clock boot timestamp (REALTIME - BOOTTIME) in ns from a snapshot
+  // pairing both clocks. Differs across devices and across reboots.
+  bootEpochNs?: bigint;
 }

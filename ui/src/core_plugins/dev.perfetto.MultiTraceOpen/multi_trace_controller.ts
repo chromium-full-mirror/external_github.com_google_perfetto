@@ -25,6 +25,7 @@ import {
   defaultFileMergeConfig,
   parseOffsetNs,
 } from './multi_trace_types';
+import {Duration} from '../../base/time';
 import {uuidv4} from '../../base/uuid';
 import {getErrorMessage as toErrorMessage} from '../../base/errors';
 import type {AlignmentVerdict, TraceAnalyzer} from './trace_analyzer';
@@ -62,9 +63,88 @@ function timelineClock(trace: TraceFile): ClockName | undefined {
   return BUILTIN_CLOCKS.find((c) => c.id === id)?.name;
 }
 
-// `merge` places traces recorded at the same time on one timeline; `compare`
-// overlays traces recorded at different times by lining up their starts.
-export type OpenMode = 'merge' | 'compare';
+// `merge` combines traces captured during the same run on one timeline;
+// `overlay` places traces from separate runs on one timeline aligned by start.
+export type OpenMode = 'merge' | 'overlay';
+
+// Non-blocking warning surfaced when the analyzed traces look mismatched with
+// the active tab (e.g. non-overlapping runs in `merge`, or overlapping runs in
+// `overlay`) or likely belong on different machines.
+export interface AlignmentWarning {
+  readonly kind:
+    'different-boot-or-device' | 'non-overlapping' | 'overlapping-in-overlay';
+  readonly message: string;
+  readonly suggestedMode?: OpenMode;
+}
+
+interface TimeRange {
+  readonly start: bigint;
+  readonly end: bigint;
+}
+
+// Allow generous NTP drift when comparing (REALTIME - BOOTTIME) across traces
+// assigned to the same machine.
+const BOOT_EPOCH_TOLERANCE_NS = 10_000_000_000n;
+// Ignore tiny gaps between traces when checking whether a `merge` set overlaps.
+const NON_OVERLAP_GAP_NS = 1_000_000_000n;
+
+function absBigInt(n: bigint): bigint {
+  return n < 0n ? -n : n;
+}
+
+function realtimeBounds(trace: TraceFileAnalyzed): TimeRange | undefined {
+  const {startTs, endTs, realtimeOffsetNs, traceTimeClockId} = trace.analysis;
+  if (startTs === undefined || endTs === undefined || endTs < startTs) {
+    return undefined;
+  }
+  if (realtimeOffsetNs !== undefined) {
+    return {start: startTs + realtimeOffsetNs, end: endTs + realtimeOffsetNs};
+  }
+  if (traceTimeClockId === 1) {
+    return {start: startTs, end: endTs};
+  }
+  return undefined;
+}
+
+function rangeGapNs(a: TimeRange, b: TimeRange): bigint {
+  if (a.end < b.start) return b.start - a.end;
+  if (b.end < a.start) return a.start - b.end;
+  return 0n;
+}
+
+// Largest gap between consecutive connected components of `ranges`, or 0n when
+// all intervals form a single overlapping span (or fewer than 2 ranges exist).
+function maxDisconnectedGapNs(ranges: ReadonlyArray<TimeRange>): bigint {
+  if (ranges.length < 2) return 0n;
+  const sorted = [...ranges].sort((a, b) =>
+    a.start < b.start ? -1 : a.start > b.start ? 1 : 0,
+  );
+  let maxEnd = sorted[0]!.end;
+  let maxGap = 0n;
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i]!;
+    if (cur.start > maxEnd) {
+      const gap = cur.start - maxEnd;
+      if (gap > maxGap) maxGap = gap;
+    }
+    if (cur.end > maxEnd) maxEnd = cur.end;
+  }
+  return maxGap;
+}
+
+function hasOverlap(ranges: ReadonlyArray<TimeRange>): boolean {
+  if (ranges.length < 2) return false;
+  const sorted = [...ranges].sort((a, b) =>
+    a.start < b.start ? -1 : a.start > b.start ? 1 : 0,
+  );
+  let maxEnd = sorted[0]!.end;
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i]!;
+    if (cur.start < maxEnd) return true;
+    if (cur.end > maxEnd) maxEnd = cur.end;
+  }
+  return false;
+}
 
 // A user-defined machine in the shared registry.
 export interface MachineEntry {
@@ -99,8 +179,8 @@ export class MultiTraceController {
   // User-chosen baseline trace for all-private sets; undefined => first file.
   private _anchorUuid?: string;
   private _mode: OpenMode = 'merge';
-  // User-chosen baseline in comparison mode; undefined => first file.
-  private _comparisonBaselineUuid?: string;
+  // User-chosen baseline in overlay mode; undefined => first file.
+  private _overlayBaselineUuid?: string;
   // The last whole-set alignment verdict; cleared whenever the config changes.
   private _verdict?: AlignmentVerdict;
   private _checking = false;
@@ -297,8 +377,8 @@ export class MultiTraceController {
   // share a machine (an offset relates two distinct clocks, so the offset file
   // must be on its own machine, else the importer rejects the self-relation).
   configError(): string | undefined {
-    if (this._mode === 'compare') {
-      return this.comparisonError();
+    if (this._mode === 'overlay') {
+      return this.overlayError();
     }
     for (const trace of this._traces) {
       const config = this.getConfig(trace.uuid);
@@ -474,19 +554,19 @@ export class MultiTraceController {
     }
   }
 
-  // The trace every other one is lined up with in comparison mode.
-  comparisonBaselineUuid(): string | undefined {
+  // The trace every other one is lined up with in overlay mode.
+  overlayBaselineUuid(): string | undefined {
     if (
-      this._comparisonBaselineUuid !== undefined &&
-      this._traces.some((t) => t.uuid === this._comparisonBaselineUuid)
+      this._overlayBaselineUuid !== undefined &&
+      this._traces.some((t) => t.uuid === this._overlayBaselineUuid)
     ) {
-      return this._comparisonBaselineUuid;
+      return this._overlayBaselineUuid;
     }
     return this._traces[0]?.uuid;
   }
 
-  setComparisonBaseline(uuid: string) {
-    this._comparisonBaselineUuid = uuid;
+  setOverlayBaseline(uuid: string) {
+    this._overlayBaselineUuid = uuid;
     this.invalidate();
   }
 
@@ -534,8 +614,8 @@ export class MultiTraceController {
   // Baseline first: TraceProcessor makes the first trace the trace-time master.
   private orderedTraces(): TraceFile[] {
     const ref =
-      this._mode === 'compare'
-        ? this.comparisonBaselineUuid()
+      this._mode === 'overlay'
+        ? this.overlayBaselineUuid()
         : this.referenceTraceUuid();
     const idx =
       ref === undefined ? -1 : this._traces.findIndex((t) => t.uuid === ref);
@@ -548,8 +628,8 @@ export class MultiTraceController {
   }
 
   private mergeFiles(): MergeFile[] {
-    if (this._mode === 'compare') {
-      return this.comparisonFiles();
+    if (this._mode === 'overlay') {
+      return this.overlayFiles();
     }
     return this.orderedTraces().map((t) => {
       const config = this.getConfig(t.uuid);
@@ -576,7 +656,7 @@ export class MultiTraceController {
   // they start with it.
   // The offset relates each file's timeline clock, the one its start was
   // measured in, to the baseline's; other clocks follow via their snapshots.
-  private comparisonFiles(): MergeFile[] {
+  private overlayFiles(): MergeFile[] {
     const ordered = this.orderedTraces();
     const baseline = ordered[0];
     const baselineClock =
@@ -599,10 +679,10 @@ export class MultiTraceController {
     });
   }
 
-  // Why the traces can't be compared, or undefined if they can.
-  private comparisonError(): string | undefined {
+  // Why the traces can't be overlaid, or undefined if they can.
+  overlayError(): string | undefined {
     if (this._traces.length < 2) {
-      return 'Add at least two traces to compare.';
+      return 'Add at least two traces to overlay.';
     }
     for (const trace of this._traces) {
       if (trace.status !== 'analyzed') continue;
@@ -610,16 +690,151 @@ export class MultiTraceController {
       if (a.singleMachine === false) {
         return (
           `${trace.file.name} was recorded across several machines, which ` +
-          'comparison does not support yet.'
+          'overlaying does not support yet.'
         );
       }
       if (a.privateClockOnly !== true && timelineClock(trace) === undefined) {
-        return `${trace.file.name} uses a clock comparison can't line up.`;
+        return `${trace.file.name} uses a clock that cannot be lined up by start.`;
       }
       if (a.startTs === undefined) {
         return `Could not find when ${trace.file.name} starts.`;
       }
     }
+    return undefined;
+  }
+
+  // Checks whether the analyzed traces look like they belong in a different
+  // tab or on separate machines. Non-blocking: the user can still open them.
+  alignmentWarning(): AlignmentWarning | undefined {
+    if (
+      this._traces.length < 2 ||
+      !this.allAnalyzed() ||
+      this.configError() !== undefined
+    ) {
+      return undefined;
+    }
+    const analyzed = this._traces as ReadonlyArray<TraceFileAnalyzed>;
+    if (this._mode === 'overlay') {
+      const rtRanges = analyzed
+        .map(realtimeBounds)
+        .filter((r): r is TimeRange => r !== undefined);
+      if (hasOverlap(rtRanges)) {
+        return {
+          kind: 'overlapping-in-overlay',
+          message:
+            'These traces overlap in wall-clock time. If they were captured ' +
+            'during the same run, switch to "Combine same run" to keep their ' +
+            'clocks aligned.',
+          suggestedMode: 'merge',
+        };
+      }
+      return undefined;
+    }
+
+    const canOverlay = this.overlayError() === undefined;
+
+    // 1. Different boot epochs on the same machine => different devices or
+    //    across a reboot.
+    for (let i = 0; i < analyzed.length; i++) {
+      const a = analyzed[i]!;
+      if (
+        a.analysis.singleMachine === false ||
+        a.analysis.bootEpochNs === undefined
+      ) {
+        continue;
+      }
+      const machineA = this.machineNameForTrace(a.uuid);
+      for (let j = i + 1; j < analyzed.length; j++) {
+        const b = analyzed[j]!;
+        if (
+          b.analysis.singleMachine === false ||
+          b.analysis.bootEpochNs === undefined
+        ) {
+          continue;
+        }
+        if (this.machineNameForTrace(b.uuid) !== machineA) {
+          continue;
+        }
+        if (
+          absBigInt(a.analysis.bootEpochNs - b.analysis.bootEpochNs) <=
+          BOOT_EPOCH_TOLERANCE_NS
+        ) {
+          continue;
+        }
+        const rtA = realtimeBounds(a);
+        const rtB = realtimeBounds(b);
+        const gap =
+          rtA !== undefined && rtB !== undefined ? rangeGapNs(rtA, rtB) : 0n;
+        if (gap > NON_OVERLAP_GAP_NS) {
+          return {
+            kind: 'different-boot-or-device',
+            message:
+              `${a.file.name} and ${b.file.name} appear to be from different ` +
+              `devices or boots and do not overlap in time ` +
+              `(${Duration.humanise(gap)} apart). Try "Overlay separate runs" ` +
+              'if they are separate runs, assign separate machines if they ' +
+              'belong together, or open them in separate browser tabs.',
+            suggestedMode: canOverlay ? 'overlay' : undefined,
+          };
+        }
+        return {
+          kind: 'different-boot-or-device',
+          message:
+            `${a.file.name} and ${b.file.name} appear to be from different ` +
+            'devices or boots, but both are assigned to the same machine. ' +
+            "Assign one to its own machine so their tracks don't collide.",
+        };
+      }
+    }
+
+    // 2. Auto-aligned traces that do not overlap in time.
+    const autoTraces = analyzed.filter(
+      (t) => this.getConfig(t.uuid).alignMode === 'auto',
+    );
+    const rtRanges = autoTraces
+      .map(realtimeBounds)
+      .filter((r): r is TimeRange => r !== undefined);
+    let maxGap = maxDisconnectedGapNs(rtRanges);
+
+    // Also check same-machine traces sharing a non-private timeline clock when
+    // REALTIME bounds aren't available.
+    if (maxGap <= NON_OVERLAP_GAP_NS) {
+      const byMachineAndClock = new Map<string, TimeRange[]>();
+      for (const t of autoTraces) {
+        if (t.analysis.singleMachine === false) continue;
+        const clock = timelineClock(t);
+        const {startTs, endTs} = t.analysis;
+        if (
+          clock === undefined ||
+          startTs === undefined ||
+          endTs === undefined ||
+          endTs < startTs
+        ) {
+          continue;
+        }
+        const machine = this.machineNameForTrace(t.uuid) ?? '';
+        const key = `${machine}\0${clock}`;
+        const list = byMachineAndClock.get(key) ?? [];
+        list.push({start: startTs, end: endTs});
+        byMachineAndClock.set(key, list);
+      }
+      for (const ranges of byMachineAndClock.values()) {
+        const gap = maxDisconnectedGapNs(ranges);
+        if (gap > maxGap) maxGap = gap;
+      }
+    }
+
+    if (maxGap > NON_OVERLAP_GAP_NS) {
+      return {
+        kind: 'non-overlapping',
+        message:
+          `These traces do not overlap in time (${Duration.humanise(maxGap)} ` +
+          'apart). If they are separate runs, use "Overlay separate runs" — ' +
+          'or open unrelated traces in separate browser tabs.',
+        suggestedMode: canOverlay ? 'overlay' : undefined,
+      };
+    }
+
     return undefined;
   }
 

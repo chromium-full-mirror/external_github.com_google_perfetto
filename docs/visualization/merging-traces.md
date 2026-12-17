@@ -14,8 +14,8 @@ For the underlying model, see
 
 ## When to use it
 
-Use "at the same time" merging for traces that were captured concurrently
-and belong on one timeline. Typical cases:
+Use **Combine same run** for traces that were captured concurrently and
+belong on one timeline. Typical cases:
 
 - Two devices recorded during the same scenario (phone and watch, two
   phones, host and DUT).
@@ -23,9 +23,13 @@ and belong on one timeline. Typical cases:
   from the same device.
 - Several independently recorded traces from one fleet machine.
 
-Comparing runs from different points in time (before/after a regression) is
-a different task: use the dialog's **Trace Comparison** tab, described in
-[Comparing traces recorded at different times](#comparing).
+To inspect independent runs from different points in time (before/after a
+regression) aligned at their start, use the **Overlay separate runs** tab,
+described in [Overlaying traces recorded at different times](#overlaying).
+Dedicated comparison and diffing lives in the **Compare** tab (tracked in
+[GitHub issue #2780](https://github.com/google/perfetto/issues/2780)). If you
+simply want to view unrelated traces independently, open them in separate
+browser tabs.
 
 ## Opening multiple traces
 
@@ -96,11 +100,18 @@ take effect once all ids are named.
 While you configure, the dialog re-runs a dry-run merge (in the browser, on
 a debounce) and reports the verdict:
 
-- Green: "All traces line up on the shared timeline."
-- Warning: "N events would be dropped: they cannot be placed on the shared
-  timeline, either because their trace shares no clock with it or because an
-  offset moves them before its start. Adjust the alignment, or check the
-  manifest."
+- Green: "Clocks can be aligned on the shared timeline." (or, in **Overlay
+  separate runs**, "Clocks can be aligned; all traces will start together on
+  separate machines.")
+- Warning:
+  - Dropped events: "N events would be dropped: they cannot be placed on the
+    shared timeline, either because their trace shares no clock with it or
+    because an offset moves them before its start. Adjust the alignment, or
+    check the manifest."
+  - Tab or machine mismatch: the dialog warns (without blocking open) when
+    traces in **Combine same run** do not overlap in time or appear to come
+    from different devices/boots while assigned to the same machine, or when
+    traces in **Overlay separate runs** overlap in wall-clock time.
 
 ![A fixed offset that would drop events](/docs/images/merging-traces-dropped-warning.png)
 
@@ -108,9 +119,9 @@ Blocking errors (duplicate file names, files that failed to analyze, a
 non-integer offset) disable the **Open Traces** button until fixed. Two
 files with the same name cannot be merged; rename one on disk first.
 
-## Comparing traces recorded at different times {#comparing}
+## Overlaying traces recorded at different times {#overlaying}
 
-The **Trace Comparison** tab overlays traces recorded at different times,
+The **Overlay separate runs** tab overlays traces recorded at different times,
 such as the same workload run with an old and a new toolchain. Pick a
 **Baseline:** trace; every other trace is shifted so that its first event
 lines up with the baseline's first event. Each card says how far apart the
@@ -120,10 +131,10 @@ Each trace's tracks are kept separate and labelled with its file name, for
 example `main (old.pftrace)` and `main (new.pftrace)`. Pin the matching
 tracks from each trace to see them next to each other on one time axis.
 
-Comparison works on traces recorded with a single clock, which covers most
-SDK and JSON traces. Traces with several clocks or machines, such as system
-traces, are not supported yet. A richer comparison view is tracked in this
-[GitHub issue](https://github.com/google/perfetto/issues/2780).
+Overlaying works on single-machine traces with a supported timeline clock
+(including JSON, SDK, and multi-clock system traces). Multi-machine traces are
+not supported yet. A richer comparison view is tracked in the **Compare** tab
+and [GitHub issue #2780](https://github.com/google/perfetto/issues/2780).
 
 ## Opening and reading the result
 
